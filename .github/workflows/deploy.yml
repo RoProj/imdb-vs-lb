@@ -37,7 +37,12 @@ jobs:
       - name: Set the site's address
         run: |
           name="${{ github.event.repository.name }}"
-          if [[ "$name" == *.github.io ]]; then echo "BASE_PATH=" >> "$GITHUB_ENV"; else echo "BASE_PATH=/$name" >> "$GITHUB_ENV"; fi
+          owner="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$name" == *.github.io ]]; then
+            echo "BASE_PATH=" >> "$GITHUB_ENV"; echo "SITE_URL=https://$name" >> "$GITHUB_ENV"
+          else
+            echo "BASE_PATH=/$name" >> "$GITHUB_ENV"; echo "SITE_URL=https://$owner.github.io/$name" >> "$GITHUB_ENV"
+          fi
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

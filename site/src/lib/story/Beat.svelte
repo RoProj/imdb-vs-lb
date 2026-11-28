@@ -76,6 +76,10 @@
   const clearLeft = $derived(cardPad + cardW + 40);
   let stepEls: HTMLElement[] = $state([]);
   let progress = $state(0);
+  // the reader's own chart zoom (pinch on touch screens); while it's on, the step dots give way to a Reset chip
+  let zoom = $state(1);
+  let stage = $state<ReturnType<typeof StoryStage>>();
+  const zoomed = $derived(zoom > 1.01);
   // The first frame sits near the top of the chart, so it is what peeks into the first screen under the opener; it
   // holds still until the first caption moves it on.
   const stageSteps = $derived(steps.map((s, i) => (i === 0 && !s.view.noPeek ? { ...s, view: { ...s.view, peekTop: 72 } } : s)));
@@ -204,6 +208,8 @@
   <div class="stage-wrap" style:transform={lift ? `translateY(${-lift}px)` : null}>
     <p class="sr-only">{summary}</p>
     <StoryStage
+      bind:this={stage}
+      bind:zoom
       {layout}
       steps={stageSteps}
       {progress}
@@ -219,6 +225,12 @@
     <Legend {wide}>{#if keyNote}{@render keyNote()}{/if}</Legend>
     <!-- the step dots, on the bottom strip (the address bar always holds a link to the current step) -->
     <div class="tools">
+    {#if zoomed}
+      <!-- while the reader has the chart zoomed in, this takes the step dots' place -->
+      <button type="button" class="unzoom" onclick={() => stage?.resetZoom()} aria-label="Reset chart zoom, now {zoom.toFixed(1)} times">
+        <span class="z" aria-hidden="true">{zoom.toFixed(1)}×</span><span aria-hidden="true">Reset</span>
+      </button>
+    {:else}
     <!-- one dot per step: shows where the reader is, and jumps to a step when pressed -->
     <nav aria-label="Steps on this page">
       <ol class="progress">
@@ -235,6 +247,7 @@
         {/each}
       </ol>
     </nav>
+    {/if}
     </div>
   </div>
 
@@ -294,6 +307,18 @@
   .tools { position: absolute; z-index: 3; right: 14px; bottom: 3px; height: 44px; display: flex; align-items: center; gap: 10px; }
   .is-wide .tools { right: 32px; bottom: 2px; }
   .progress { display: flex; align-items: center; gap: 0; list-style: none; margin: 0 -9px 0 0; padding: 0; }
+  /* the Reset chip: the same pill as the Key button (36 px to the eye, 46 px to the finger) */
+  .unzoom {
+    position: relative; display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px;
+    border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+    font: 600 14px var(--sans); box-shadow: 0 1px 4px rgba(31, 30, 27, 0.08); cursor: pointer;
+    animation: chip-in 0.2s ease;
+  }
+  .unzoom::before { content: ''; position: absolute; inset: -5px 0; }
+  .unzoom .z { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .unzoom:focus-visible { outline: none; box-shadow: var(--focus); }
+  @keyframes chip-in { from { opacity: 0; transform: scale(0.94); } }
+  @media (prefers-reduced-motion: reduce) { .unzoom { animation: none; } }
   /* each dot sits in a 24px button (WCAG 2.2 target size), so the row looks as it did but is easy to hit */
   .progress button {
     width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%;

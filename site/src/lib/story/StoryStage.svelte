@@ -54,10 +54,12 @@
     selected?: string | null;
     /** wide screens: name the sides at the edges of the chart, with each step's key numbers, instead of a small centred header */
     edges?: boolean;
+    /** the reader's own zoom (two-finger pinch on touch screens), 1 = none; read it to show a Reset control */
+    zoom?: number;
   }
   let {
     layout, steps, progress, numbers, inset = { top: 16, right: 16, bottom: 16, left: 16 }, narrowBelow = 560, tip,
-    selected = $bindable(null), edges = false
+    selected = $bindable(null), edges = false, zoom = $bindable(1)
   }: Props = $props();
   // the edge labels' state, updated each frame as the steps blend
   let sidesOp = $state(1);
@@ -214,6 +216,26 @@
   const smooth = (t: number) => t * t * (3 - 2 * t);
   let cam: Cam = { x: 0, y: 0, k: 1 };
   let blendI = 0, blendT = 0;
+  // The reader's own zoom (two-finger pinch on touch screens): a magnifier over the chart area, in screen space. A point
+  // the step's camera puts at s on screen is drawn at s * uz.k + (ox, oy), so the steps keep playing underneath it.
+  // It's folded into the camera each frame, so dots, labels, callouts and tap targets all follow it, and dots are
+  // redrawn at their new size (sharp at any zoom) while every text stays its normal size.
+  let uz = { k: 1, ox: 0, oy: 0 };
+  let uzBack = false; // easing back to 1× after Reset
+  const UZ_MAX = 4;
+  function clampUz() {
+    const L = inset.left, Rt = cw - inset.right, T = inset.top, B = ch - inset.bottom;
+    uz.k = Math.max(1, Math.min(UZ_MAX, uz.k));
+    // the magnified chart always covers the chart area: no empty edge can be dragged into view
+    uz.ox = Math.max(Rt - Rt * uz.k, Math.min(L - L * uz.k, uz.ox));
+    uz.oy = Math.max(B - B * uz.k, Math.min(T - T * uz.k, uz.oy));
+  }
+  export function resetZoom() {
+    if (uz.k === 1) return;
+    if (prefersReducedMotion()) { uz = { k: 1, ox: 0, oy: 0 }; zoom = 1; }
+    else uzBack = true;
+    invalidate();
+  }
   const SX = (x: number) => (x - cam.x) * cam.k + (inset.left + cw - inset.right) / 2;
   const SY = (y: number) => (y - cam.y) * cam.k + (inset.top + ch - inset.bottom) / 2;
   const R = (r: number) => Math.max(1.4, r * (cam.k <= 1 ? cam.k : Math.pow(cam.k, 0.7)));
@@ -243,6 +265,17 @@
       y: a.y + (b.y - a.y) * blendT,
       k: Math.exp(Math.log(a.k) + (Math.log(b.k) - Math.log(a.k)) * blendT)
     };
+    if (uzBack) {
+      const f = 1 - Math.exp(-dt / 90);
+      uz.k += (1 - uz.k) * f; uz.ox -= uz.ox * f; uz.oy -= uz.oy * f;
+      if (uz.k < 1.002) { uz = { k: 1, ox: 0, oy: 0 }; uzBack = false; } else more = true;
+      zoom = uz.k;
+    }
+    if (uz.k !== 1) {
+      clampUz();
+      const cx = (inset.left + cw - inset.right) / 2, cy = (inset.top + ch - inset.bottom) / 2, k2 = cam.k * uz.k;
+      cam = { k: k2, x: cam.x - (cx * uz.k + uz.ox - cx) / k2, y: cam.y - (cy * uz.k + uz.oy - cy) / k2 };
+    }
 
     vA = variantOf(stepA()); vB = variantOf(stepB());
     if (vA === vB || blendT === 0) { xyNow = vA.xy; rNow = vA.r; }
@@ -289,10 +322,13 @@
   const rowOnIn = (s: StageStep, y: number) => { const r = rowOfY(y); return !s.focusRows || r === null || s.focusRows.includes(r); };
 
   // while two arrangements blend, each one's lines and labels are drawn at its own weight
+  // where this frame's row names were drawn (on screen, in px), so film callouts can keep clear of them
+  let rowBoxes: { x0: number; x1: number; y0: number; y1: number }[] = [];
   function drawDeco() {
     const sets: [V['deco'], number][] = vA === vB ? [[vA.deco, 1]] : [[vA.deco, 1 - blendT], [vB.deco, blendT]];
     for (const [d, w] of sets) drawDecoOf(d, w, 'lines');
     drawStrips();
+    rowBoxes = [];
     for (const [d, w] of sets) drawDecoOf(d, w, 'labels');
     // callouts go on top of everything in the chart, but clipped to the area between the top and bottom strips, so a
     // leader line never runs across the key or the header
@@ -424,6 +460,10 @@
         c.fillText(text, tx, y);
         if ('letterSpacing' in c) (c as any).letterSpacing = '0px';
         continue;
+      }
+      if (cls.includes('row') && !count && c.globalAlpha > 0.3) {
+        const w = c.measureText(text).width, x0 = c.textAlign === 'right' ? x - w : c.textAlign === 'center' ? x - w / 2 : x;
+        rowBoxes.push({ x0: x0 - 4, x1: x0 + w + 4, y0: y - 13, y1: y + 4 });
       }
       c.lineJoin = 'round'; c.lineWidth = 4; c.strokeStyle = col.bg;
       c.strokeText(text, x, y);
@@ -576,16 +616,24 @@
             tx = place(left, n.dx);
           }
         }
-        const ty = Math.max(inset.top + 14, Math.min(ch - inset.bottom - 24, py + n.dy));
-        // the label block and a soft plate behind it in the page colour, so whatever lies under the callout drops away;
-        // the plate goes down first so it never covers the leader line
-        const bx = (left ? tx - tw : tx) - 6, by = ty - 16, bh = n.text ? 43 : 23, bw = tw + 12;
-        c.fillStyle = col.bg;
-        c.globalAlpha = alpha * 0.88;
-        c.beginPath();
-        if ('roundRect' in c) c.roundRect(bx, by, bw, bh, 5); else (c as CanvasRenderingContext2D).rect(bx, by, bw, bh);
-        c.fill();
-        c.globalAlpha = alpha;
+        let ty = Math.max(inset.top + 14, Math.min(ch - inset.bottom - 24, py + n.dy));
+        // a callout never sits on a row's name: it steps outward (left labels further left, right ones further right)
+        // until the name is clear, as far as the chart's edge allows
+        {
+          const top = ty - 16, bottom = ty - 16 + (n.text ? 43 : 23);
+          for (const b of rowBoxes) {
+            if (b.y1 < top || b.y0 > bottom) continue;
+            const x0 = left ? tx - tw - 6 : tx - 6, x1 = x0 + tw + 12;
+            if (b.x1 < x0 || b.x0 > x1) continue;
+            tx = left ? Math.max(inset.left + tw + 8, b.x0 - 6) : Math.min(cw - inset.right - tw - 8, b.x1 + 6);
+            // stopped by the edge before the name was clear (narrow screens): lift the callout above the name instead
+            const nx0 = left ? tx - tw - 6 : tx - 6;
+            if (!(b.x1 < nx0 || b.x0 > nx0 + tw + 12)) {
+              const lifted = b.y0 - 4 - (bottom - top) + 16;
+              if (lifted >= inset.top + 14) ty = Math.min(ty, lifted);
+            }
+          }
+        }
         // the leader runs from the dot to the label: to its inner side when the label sits clear to one side of the dot;
         // otherwise (a long title pushed over the dot) to the start of the title: just under its first word when the dot
         // is below, just over it when the dot is above
@@ -599,7 +647,17 @@
         c.beginPath();
         c.moveTo(px + Math.cos(ang) * (r + 3), py + Math.sin(ang) * (r + 3));
         c.lineTo(ex, ey);
-        c.strokeStyle = col.ink; c.lineWidth = 1; c.stroke();
+        c.strokeStyle = col.ink; c.lineWidth = 1;
+        // the leader passes behind any row name it crosses, so the name stays whole
+        if (rowBoxes.length) {
+          c.save();
+          const hole = new Path2D();
+          hole.rect(0, 0, cw, ch);
+          for (const b of rowBoxes) hole.rect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+          c.clip(hole, 'evenodd');
+          c.stroke();
+          c.restore();
+        } else c.stroke();
         c.textAlign = left ? 'right' : 'left';
         c.textBaseline = 'alphabetic';
         c.lineJoin = 'round'; c.lineWidth = 4; c.strokeStyle = col.bg;
@@ -657,6 +715,66 @@
     };
     document.fonts?.ready.then(invalidate);
     invalidate();
+
+    // Two fingers on the chart zoom and move it; one finger is left to the browser, so it scrolls the story as always.
+    // (The canvas's touch-action: pan-y already keeps the browser from zooming the whole page from here.)
+    let g: { d0: number; sx: number; sy: number; k0: number } | null = null;
+    const two = (e: TouchEvent) => {
+      const r = canvas.getBoundingClientRect(), a = e.touches[0], b = e.touches[1];
+      return { mx: (a.clientX + b.clientX) / 2 - r.left, my: (a.clientY + b.clientY) / 2 - r.top, d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
+    };
+    const start = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const p = two(e);
+      uzBack = false; hovered = null; hintOn = false; hintDone();
+      // the chart point under the fingers' midpoint stays under it as they pinch and move
+      g = { d0: Math.max(1, p.d), sx: (p.mx - uz.ox) / uz.k, sy: (p.my - uz.oy) / uz.k, k0: uz.k };
+    };
+    const move = (e: TouchEvent) => {
+      if (!g || e.touches.length !== 2) return;
+      if (e.cancelable) e.preventDefault();
+      const p = two(e);
+      uz.k = Math.max(1, Math.min(UZ_MAX, (g.k0 * p.d) / g.d0));
+      uz.ox = p.mx - g.sx * uz.k; uz.oy = p.my - g.sy * uz.k;
+      clampUz();
+      zoom = uz.k;
+      invalidate();
+    };
+    const end = (e: TouchEvent) => {
+      if (!g || e.touches.length >= 2) return;
+      g = null;
+      if (uz.k < 1.08) resetZoom(); // barely zoomed: settle back to the step's own view
+    };
+    canvas.addEventListener('touchstart', start, { passive: false });
+    canvas.addEventListener('touchmove', move, { passive: false });
+    canvas.addEventListener('touchend', end);
+    canvas.addEventListener('touchcancel', end);
+    return () => {
+      canvas.removeEventListener('touchstart', start);
+      canvas.removeEventListener('touchmove', move);
+      canvas.removeEventListener('touchend', end);
+      canvas.removeEventListener('touchcancel', end);
+    };
+  });
+
+  // A one-time hint on touch screens: the first time a reader gets past a page's opening step, "Pinch to zoom" shows
+  // in the chart for a moment, then never again (remembered in this browser).
+  const HINT_KEY = 'qt-pinch-hint';
+  let hintOn = $state(false);
+  let hintSeen = false;
+  function hintDone() {
+    hintSeen = true;
+    try { localStorage.setItem(HINT_KEY, '1'); } catch {}
+  }
+  $effect(() => {
+    if (hintSeen || progress < 0.6) return;
+    if (!matchMedia('(hover: none)').matches) { hintSeen = true; return; }
+    try { if (localStorage.getItem(HINT_KEY)) { hintSeen = true; return; } } catch {}
+    hintDone();
+    hintOn = true;
+    const t = setTimeout(() => (hintOn = false), 2800);
+    return () => clearTimeout(t);
   });
   onDestroy(() => { if (raf) cancelAnimationFrame(raf); });
 
@@ -721,6 +839,10 @@
       </div>
     </div>
   {/if}
+  <div class="hint" class:on={hintOn} aria-hidden="true" style:bottom="{inset.bottom + 12}px">
+    <svg viewBox="0 0 24 24" width="16" height="16"><path d="M7 7l-4-4m0 0v4m0-4h4M17 17l4 4m0 0v-4m0 4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    Pinch to zoom the chart
+  </div>
   {#if tip && shown && tipPos}
     <div class="tip" class:pinned={selected === shown} style={tipStyle} bind:offsetWidth={tipW} bind:offsetHeight={tipH}>
       {@render tip(shown)}
@@ -732,6 +854,14 @@
 <style>
   .stage { position: absolute; inset: 0; overflow: hidden; }
   canvas { display: block; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+  .hint {
+    position: absolute; left: 50%; z-index: 3; transform: translate(-50%, 6px); opacity: 0; pointer-events: none;
+    display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 99px; white-space: nowrap;
+    background: var(--ink); color: var(--bg); font: 600 13px var(--sans);
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .hint.on { opacity: 1; transform: translate(-50%, 0); }
+  @media (prefers-reduced-motion: reduce) { .hint { transition: none; transform: translate(-50%, 0); } }
   .tip {
     position: absolute; z-index: 4; width: min(300px, calc(100% - 16px));
     background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 40px 10px 12px;

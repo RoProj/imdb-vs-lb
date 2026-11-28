@@ -68,7 +68,7 @@
 
 <svelte:head><title>Quantifying Taste</title><meta name="description" content="IMDb’s Top 250 and Letterboxd’s Top 250 share only 111 films. A data story about two crowds with different tastes." /><meta property="og:title" content="Quantifying Taste" /><meta property="og:description" content="IMDb’s Top 250 and Letterboxd’s Top 250 share only 111 films. A data story about two crowds with different tastes." /><meta property="og:type" content="article" /><link rel="preload" href="{base}/data/layouts/hook.split.json" as="fetch" crossorigin="anonymous" /><link rel="preload" href="{base}/data/layouts/hook.merge.json" as="fetch" crossorigin="anonymous" /></svelte:head>
 
-<BeatOpener hero label="A data story" title="Quantifying Taste" dek={N ? `Two Top 250s. Only ${n('overlap.both')} films in common.` : ''}>
+<BeatOpener hero label="A data story" title="Quantifying Taste" dek={N ? `Comparing IMDb’s and Letterboxd’s Top 250 lists. Only ${n('overlap.both')} films in common.` : ''}>
   {#if films.length}<HeroDots bind:this={hero} films={films.filter((f) => f.grp !== 'lb500')} />{/if}
   {#snippet intro()}
     {#if N}
